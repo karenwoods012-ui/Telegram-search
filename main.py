@@ -4,20 +4,15 @@ from fastapi.middleware.cors import CORSMiddleware
 from telethon import TelegramClient
 from telethon.sessions import StringSession
 from telethon.tl.functions.contacts import SearchRequest
+from telethon.tl.functions.messages import SearchGlobalRequest
+from telethon.tl.types import InputMessagesFilterEmpty, InputPeerEmpty
 
 app = FastAPI()
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
 API_ID = int(os.environ["API_ID"])
 API_HASH = os.environ["API_HASH"]
 SESSION_STRING = os.environ["SESSION_STRING"]
-
 client = TelegramClient(StringSession(SESSION_STRING), API_ID, API_HASH)
 
 @app.on_event("startup")
@@ -28,13 +23,25 @@ async def startup():
 async def home():
     return {"status": "ok", "message": "Telegram Search API is running"}
 
+def media_type(msg):
+    if getattr(msg, "video", None):
+        return "video"
+    if getattr(msg, "photo", None):
+        return "photo"
+    if getattr(msg, "gif", None):
+        return "gif"
+    if getattr(msg, "document", None):
+        return "document"
+    if getattr(msg, "media", None):
+        return "media"
+    return None
+
 @app.get("/search")
 async def search(q: str = Query(...)):
     if not client.is_connected():
         await client.connect()
-    
+
     result = await client(SearchRequest(q=q, limit=20))
-    
     results = []
     for chat in result.chats:
         username = getattr(chat, "username", None)
@@ -45,8 +52,6 @@ async def search(q: str = Query(...)):
             "type": type(chat).__name__,
             "link": f"https://t.me/{username}" if username else None
         })
-    
-    # Also add users found
     for user in result.users:
         username = getattr(user, "username", None)
         if username:
@@ -57,5 +62,58 @@ async def search(q: str = Query(...)):
                 "type": "User",
                 "link": f"https://t.me/{username}"
             })
-            
-    return {"results": results}
+
+    posts = []
+    seen = set()
+
+    def add_post(msg, title, username):
+        text = getattr(msg, "message", None) or ""
+        mtype = media_type(msg)
+        if not text and not mtype:
+            return
+        link = f"https://t.me/{username}/{msg.id}" if username else None
+        if link in seen:
+            return
+        seen.add(link)
+        posts.append({
+            "text": text[:500],
+            "date": str(msg.date),
+            "chat_title": title or "Unknown",
+            "username": username,
+            "views": getattr(msg, "views", None),
+            "has_media": bool(mtype),
+            "media_type": mtype,
+            "link": link
+        })
+
+    # 1. Global text search
+    try:
+        msg_result = await client(SearchGlobalRequest(
+            q=q, filter=InputMessagesFilterEmpty(),
+            min_date=None, max_date=None, offset_rate=0,
+            offset_peer=InputPeerEmpty(), offset_id=0, limit=20
+        ))
+        chats_by_id = {c.id: c for c in msg_result.chats}
+        users_by_id = {u.id: u for u in msg_result.users}
+        for msg in msg_result.messages:
+            peer = msg.peer_id
+            chat_id = getattr(peer, "channel_id", None) or getattr(peer, "chat_id", None) or getattr(peer, "user_id", None)
+            chat = chats_by_id.get(chat_id) or users_by_id.get(chat_id)
+            title = getattr(chat, "title", None) if chat else None
+            username = getattr(chat, "username", None) if chat else None
+            add_post(msg, title, username)
+    except Exception as e:
+        print("global search error", e)
+
+    # 2. Recent posts from top matching channels/groups, includes no-caption videos
+    for chat in result.chats[:5]:
+        username = getattr(chat, "username", None)
+        if not username:
+            continue
+        try:
+            async for msg in client.iter_messages(username, limit=10):
+                add_post(msg, getattr(chat, "title", None), username)
+        except Exception as e:
+            print("channel posts error", username, e)
+
+    return {"query": q, "results": results, "posts": posts[:30]}
