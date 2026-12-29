@@ -117,3 +117,36 @@ async def search(q: str = Query(...)):
             print("channel posts error", username, e)
 
     return {"query": q, "results": results, "posts": posts[:30]}
+@app.get("/channel/{username}")
+async def channel(username: str):
+    if not client.is_connected():
+        await client.connect()
+    try:
+        entity = await client.get_entity(username)
+    except Exception:
+        return {"error": "Channel not found", "posts": []}
+
+    posts = []
+    async for msg in client.iter_messages(entity, limit=30):
+        text = getattr(msg, "message", None) or ""
+        mtype = media_type(msg)
+        if not text and not mtype:
+            continue
+        posts.append({
+            "id": msg.id,
+            "text": text[:1000],
+            "date": str(msg.date),
+            "chat_title": getattr(entity, "title", username),
+            "username": username,
+            "views": getattr(msg, "views", None),
+            "has_media": bool(mtype),
+            "media_type": mtype,
+            "link": None
+        })
+
+    return {
+        "title": getattr(entity, "title", username),
+        "username": username,
+        "participants": getattr(entity, "participants_count", None),
+        "posts": posts
+    }
