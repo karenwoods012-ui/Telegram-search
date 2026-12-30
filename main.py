@@ -176,3 +176,34 @@ async def media(username: str, message_id: int):
             yield chunk
 
     return StreamingResponse(gen(), media_type=mime, headers={"Content-Disposition": "inline"})
+@app.get("/download/{username}/{message_id}")
+async def download(username: str, message_id: int):
+    from fastapi.responses import StreamingResponse
+    from fastapi import HTTPException
+    import mimetypes
+    if not client.is_connected():
+        await client.connect()
+    try:
+        entity = await client.get_entity(username)
+        msg = await client.get_messages(entity, ids=message_id)
+    except Exception:
+        raise HTTPException(status_code=404, detail="Not found")
+    if not msg or not msg.media:
+        raise HTTPException(status_code=404, detail="No media")
+
+    mime = "application/octet-stream"
+    doc = getattr(msg, "document", None)
+    if doc and getattr(doc, "mime_type", None):
+        mime = doc.mime_type
+    elif getattr(msg, "photo", None):
+        mime = "image/jpeg"
+    ext = mimetypes.guess_extension(mime) or ""
+    filename = f"telegram_{username}_{message_id}{ext}"
+
+    async def gen():
+        async for chunk in client.iter_download(msg.media, chunk_size=512*1024):
+            yield chunk
+
+    return StreamingResponse(gen(), media_type=mime, headers={
+        "Content-Disposition": f'attachment; filename="{filename}"'
+    })
