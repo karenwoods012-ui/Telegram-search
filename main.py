@@ -150,3 +150,29 @@ async def channel(username: str):
         "participants": getattr(entity, "participants_count", None),
         "posts": posts
     }
+@app.get("/media/{username}/{message_id}")
+async def media(username: str, message_id: int):
+    from fastapi.responses import StreamingResponse
+    from fastapi import HTTPException
+    if not client.is_connected():
+        await client.connect()
+    try:
+        entity = await client.get_entity(username)
+        msg = await client.get_messages(entity, ids=message_id)
+    except Exception:
+        raise HTTPException(status_code=404, detail="Not found")
+    if not msg or not msg.media:
+        raise HTTPException(status_code=404, detail="No media")
+
+    mime = "application/octet-stream"
+    doc = getattr(msg, "document", None)
+    if doc and getattr(doc, "mime_type", None):
+        mime = doc.mime_type
+    elif getattr(msg, "photo", None):
+        mime = "image/jpeg"
+
+    async def gen():
+        async for chunk in client.iter_download(msg.media, chunk_size=512*1024):
+            yield chunk
+
+    return StreamingResponse(gen(), media_type=mime, headers={"Content-Disposition": "inline"})
