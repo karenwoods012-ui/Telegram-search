@@ -210,7 +210,7 @@ async def download(username: str, message_id: int):
 from fastapi.responses import StreamingResponse
 import io
 
-@app.get("/download")
+@app.get("/download-old")
 async def download_media(username: str, message_id: int):
     try:
         entity = await client.get_entity(username)
