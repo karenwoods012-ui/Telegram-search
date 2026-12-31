@@ -207,3 +207,44 @@ async def download(username: str, message_id: int):
     return StreamingResponse(gen(), media_type=mime, headers={
         "Content-Disposition": f'attachment; filename="{filename}"'
     })
+from fastapi.responses import StreamingResponse
+import io
+
+@app.get("/download")
+async def download_media(username: str, message_id: int):
+    try:
+        entity = await client.get_entity(username)
+        message = await client.get_messages(entity, ids=message_id)
+
+        if not message or not message.media:
+            return {"error": "No media found in this message"}
+
+        file_bytes = await client.download_media(message, file=bytes)
+
+        if not file_bytes:
+            return {"error": "Download failed"}
+
+        # Detect file type
+        filename = "telegram_media"
+        media_type = "application/octet-stream"
+
+        if message.video:
+            filename = f"video_{message_id}.mp4"
+            media_type = "video/mp4"
+        elif message.photo:
+            filename = f"photo_{message_id}.jpg"
+            media_type = "image/jpeg"
+        elif message.audio:
+            filename = f"audio_{message_id}.mp3"
+            media_type = "audio/mpeg"
+        elif message.document:
+            filename = f"file_{message_id}"
+            media_type = message.document.mime_type or media_type
+
+        return StreamingResponse(
+            io.BytesIO(file_bytes),
+            media_type=media_type,
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'}
+        )
+    except Exception as e:
+        return {"error": str(e)}
