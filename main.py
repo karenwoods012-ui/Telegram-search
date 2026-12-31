@@ -248,3 +248,51 @@ async def download_media(username: str, message_id: int):
         )
     except Exception as e:
         return {"error": str(e)}
+from fastapi.responses import StreamingResponse, Response
+
+async def get_msg(username, message_id):
+    entity = await client.get_entity(username)
+    return await client.get_messages(entity, ids=message_id)
+
+@app.get("/preview")
+async def preview(username: str, message_id: int):
+    try:
+        message = await get_msg(username, message_id)
+        if not message or not message.media:
+            return Response(status_code=404)
+        # thumbnail only, fast
+        thumb = await client.download_media(message, file=bytes, thumb=0)
+        if not thumb:
+            # photo has no thumb, use small photo itself
+            thumb = await client.download_media(message, file=bytes) if message.photo else None
+        if not thumb:
+            return Response(status_code=404)
+        return Response(content=thumb, media_type="image/jpeg",
+            headers={"Cache-Control": "public, max-age=86400"})
+    except Exception:
+        return Response(status_code=404)
+
+@app.get("/media")
+async def media_stream(username: str, message_id: int):
+    message = await get_msg(username, message_id)
+    if not message or not message.media:
+        return {"error": "No media found"}
+    media_type = "video/mp4" if (message.video or message.gif) else "image/jpeg" if message.photo else "application/octet-stream"
+    async def stream():
+        async for chunk in client.iter_download(message.media, chunk_size=512*1024):
+            yield chunk
+    return StreamingResponse(stream(), media_type=media_type,
+        headers={"Content-Disposition": "inline", "Cache-Control": "public, max-age=3600"})
+
+@app.get("/download")
+async def download_media(username: str, message_id: int):
+    message = await get_msg(username, message_id)
+    if not message or not message.media:
+        return {"error": "No media found"}
+    filename = f"video_{message_id}.mp4" if message.video else f"photo_{message_id}.jpg" if message.photo else f"file_{message_id}"
+    media_type = "video/mp4" if message.video else "image/jpeg" if message.photo else "application/octet-stream"
+    async def stream():
+        async for chunk in client.iter_download(message.media, chunk_size=512*1024):
+            yield chunk
+    return StreamingResponse(stream(), media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'})
